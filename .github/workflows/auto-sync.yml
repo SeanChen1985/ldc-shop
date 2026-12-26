@@ -56,7 +56,7 @@ jobs:
 
           echo "检测到上游新版本 (${UPSTREAM_SHA})，正在同步业务代码..."
           git read-tree --reset -u upstream/main
-          rm -rf .github/workflows
+          git rm -rf --ignore-unmatch .github/workflows
           git checkout HEAD -- .github/workflows _workers_next/wrangler.json
 
           git config user.name "github-actions[bot]"
