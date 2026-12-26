@@ -1,0 +1,75 @@
+name: Auto Sync & Deploy Upstream
+
+on:
+  schedule:
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+    inputs:
+      force_deploy:
+        description: "即使上游没有新代码，也强制重新部署一次"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ldc-shop-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync Upstream Changes
+    runs-on: ubuntu-latest
+    outputs:
+      should_deploy: ${{ steps.sync_code.outputs.should_deploy }}
+    steps:
+      - name: Checkout fork repository
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch & sync upstream chatgptuk/ldc-shop
+        id: sync_code
+        env:
+          FORCE_DEPLOY: ${{ inputs.force_deploy }}
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/chatgptuk/ldc-shop.git
+          git fetch upstream main
+
+          UPSTREAM_SHA=$(git rev-parse --short upstream/main)
+          echo "Upstream HEAD: ${UPSTREAM_SHA}"
+
+          if git diff --quiet HEAD upstream/main -- . ':!.github/workflows' ':!_workers_next/wrangler.json'; then
+            echo "业务代码已与上游 (${UPSTREAM_SHA}) 完全一致，无需同步。"
+            if [ "${FORCE_DEPLOY}" = "true" ]; then
+              echo "已开启 force_deploy，将执行强制部署。"
+              echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+
+          echo "检测到上游新版本 (${UPSTREAM_SHA})，正在同步业务代码..."
+          git read-tree --reset -u upstream/main
+          rm -rf .github/workflows
+          git checkout HEAD -- .github/workflows _workers_next/wrangler.json
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: auto-sync upstream chatgptuk/ldc-shop@${UPSTREAM_SHA}"
+          git push origin HEAD:main
+
+          echo "上游代码已同步推送到 main，即将触发自动部署。"
+          echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Deploy Updated Worker
+    needs: sync
+    if: needs.sync.outputs.should_deploy == 'true'
+    uses: ./.github/workflows/deploy.yml
+    secrets: inherit
